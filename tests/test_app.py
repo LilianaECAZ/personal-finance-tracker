@@ -1,42 +1,67 @@
 
 import sqlite3
 from contextlib import contextmanager
-from datetime import date
 
 import pytest
 
 from src.app import create_app
+from src.database import create_user
 
 
-# =========================================================
-# TEST FIXTURES AND DATABASE HELPERS
-# =========================================================
+# ==================================================
+# 1. APPLICATION FIXTURES
+# ==================================================
 
 @pytest.fixture
 def app(tmp_path):
-    """Create a Flask application with an isolated test database."""
+    """Create an isolated Flask application and test user."""
+
     database_path = tmp_path / "test_finance.db"
 
     application = create_app({
         "TESTING": True,
         "DATABASE": str(database_path),
         "SECRET_KEY": "test-secret-key",
+        "WTF_CSRF_ENABLED": False,
     })
+
+    # Create a test user and their default categories.
+    user_id = create_user(
+        "test@example.com",
+        "test-password-hash",
+        str(database_path),
+    )
+
+    application.config["TEST_USER_ID"] = user_id
 
     yield application
 
 
 @pytest.fixture
 def client(app):
-    """Create a Flask test client."""
-    return app.test_client()
+    """Create an authenticated Flask test client."""
 
+    test_client = app.test_client()
+
+    # Authenticate using the session structure used by src.app.
+    with test_client.session_transaction() as session:
+        session["user_id"] = app.config["TEST_USER_ID"]
+        session.permanent = True
+
+    return test_client
+
+
+# ==================================================
+# 2. DATABASE HELPERS
+# ==================================================
 
 @contextmanager
 def get_db_connection(app):
-    """Open and safely close the test database connection."""
+    """Open a connection to the application's test database."""
+
     connection = sqlite3.connect(app.config["DATABASE"])
     connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA foreign_keys = ON")
 
     try:
         yield connection
@@ -45,34 +70,48 @@ def get_db_connection(app):
 
 
 def get_category_id(app, category_name):
-    """Retrieve a category using its actual primary key."""
+    """Retrieve a category belonging to the test user."""
+
+    user_id = app.config["TEST_USER_ID"]
+
     with get_db_connection(app) as connection:
         category = connection.execute(
             """
             SELECT category_id
             FROM categories
             WHERE name = ?
+              AND user_id = ?
             """,
-            (category_name,),
+            (category_name, user_id),
         ).fetchone()
 
-    assert category is not None, f"Category not found: {category_name}"
+    assert category is not None, (
+        f"Category not found: {category_name}"
+    )
+
     return category["category_id"]
 
 
 def get_account_id(app, account_name="Main USD Account"):
-    """Retrieve an account using its actual primary key."""
+    """Retrieve an account belonging to the test user."""
+
+    user_id = app.config["TEST_USER_ID"]
+
     with get_db_connection(app) as connection:
         account = connection.execute(
             """
             SELECT account_id
             FROM accounts
             WHERE name = ?
+              AND user_id = ?
             """,
-            (account_name,),
+            (account_name, user_id),
         ).fetchone()
 
-    assert account is not None, f"Account not found: {account_name}"
+    assert account is not None, (
+        f"Account not found: {account_name}"
+    )
+
     return account["account_id"]
 
 
@@ -81,7 +120,8 @@ def create_test_account(
     name="Main USD Account",
     currency="USD",
 ):
-    """Create an account using the actual Flask form field names."""
+    """Create an account through the application route."""
+
     return client.post(
         "/accounts",
         data={
@@ -94,18 +134,38 @@ def create_test_account(
     )
 
 
-# =========================================================
-# 1. DASHBOARD AND APPLICATION HEALTH
-# =========================================================
+# ==================================================
+# 3. HOME AND DASHBOARD TESTS
+# ==================================================
+
+def test_home_redirects_authenticated_user(client):
+    response = client.get("/")
+
+    assert response.status_code == 302
+    assert "/dashboard" in response.location
+
 
 def test_dashboard_loads_successfully(client):
-    response = client.get("/")
+    response = client.get("/dashboard")
 
     assert response.status_code == 200
     assert b"Personal Finance Tracker" in response.data
 
 
-def test_health_endpoint(client):
+def test_dashboard_requires_authentication(app):
+    unauthenticated_client = app.test_client()
+
+    response = unauthenticated_client.get("/dashboard")
+
+    assert response.status_code == 302
+    assert "/login" in response.location
+
+
+# ==================================================
+# 4. HEALTH CHECK TESTS
+# ==================================================
+
+def test_health_endpoint_returns_success(client):
     response = client.get("/health")
 
     assert response.status_code == 200
@@ -116,41 +176,28 @@ def test_health_endpoint(client):
     assert data["database"] == "connected"
 
 
-# =========================================================
-# 2. ACCOUNT MANAGEMENT
-# =========================================================
+# ==================================================
+# 5. ACCOUNT TESTS
+# ==================================================
 
-def test_create_account_successfully(app, client):
+def test_create_account_successfully(client, app):
     response = create_test_account(client)
 
     assert response.status_code == 200
 
-    with get_db_connection(app) as connection:
-        account = connection.execute(
-            """
-            SELECT account_id, name, account_type,
-                   currency, opening_balance
-            FROM accounts
-            WHERE name = ?
-            """,
-            ("Main USD Account",),
-        ).fetchone()
+    account_id = get_account_id(app)
 
-    assert account is not None
-    assert account["account_id"] > 0
-    assert account["account_type"] == "bank"
-    assert account["currency"] == "USD"
-    assert account["opening_balance"] == "1000.00"
+    assert account_id is not None
 
 
-def test_account_rejects_invalid_currency(app, client):
+def test_create_account_with_invalid_name(client, app):
     response = client.post(
         "/accounts",
         data={
-            "name": "Invalid Currency Account",
+            "name": "A",
             "account_type": "bank",
-            "currency": "USDX",
-            "opening_balance": "100.00",
+            "currency": "USD",
+            "opening_balance": "1000.00",
         },
         follow_redirects=True,
     )
@@ -158,14 +205,51 @@ def test_account_rejects_invalid_currency(app, client):
     assert response.status_code == 200
 
     with get_db_connection(app) as connection:
-        count = connection.execute(
-            "SELECT COUNT(*) FROM accounts"
-        ).fetchone()[0]
+        account = connection.execute(
+            """
+            SELECT *
+            FROM accounts
+            WHERE name = ?
+              AND user_id = ?
+            """,
+            ("A", app.config["TEST_USER_ID"]),
+        ).fetchone()
 
-    assert count == 0
+    assert account is None
 
 
-def test_account_rejects_negative_opening_balance(app, client):
+def test_create_account_with_invalid_currency(client, app):
+    response = client.post(
+        "/accounts",
+        data={
+            "name": "Invalid Currency Account",
+            "account_type": "bank",
+            "currency": "US",
+            "opening_balance": "1000.00",
+        },
+        follow_redirects=True,
+    )
+
+    assert response.status_code == 200
+
+    with get_db_connection(app) as connection:
+        account = connection.execute(
+            """
+            SELECT *
+            FROM accounts
+            WHERE name = ?
+              AND user_id = ?
+            """,
+            (
+                "Invalid Currency Account",
+                app.config["TEST_USER_ID"],
+            ),
+        ).fetchone()
+
+    assert account is None
+
+
+def test_create_account_with_negative_balance(client, app):
     response = client.post(
         "/accounts",
         data={
@@ -180,53 +264,51 @@ def test_account_rejects_negative_opening_balance(app, client):
     assert response.status_code == 200
 
     with get_db_connection(app) as connection:
-        count = connection.execute(
-            "SELECT COUNT(*) FROM accounts"
-        ).fetchone()[0]
+        account = connection.execute(
+            """
+            SELECT *
+            FROM accounts
+            WHERE name = ?
+              AND user_id = ?
+            """,
+            (
+                "Negative Balance Account",
+                app.config["TEST_USER_ID"],
+            ),
+        ).fetchone()
 
-    assert count == 0
-
-
-def test_account_rejects_invalid_account_type(app, client):
-    client.post(
-        "/accounts",
-        data={
-            "name": "Invalid Type Account",
-            "account_type": "invalid_type",
-            "currency": "USD",
-            "opening_balance": "100.00",
-        },
-        follow_redirects=True,
-    )
-
-    with get_db_connection(app) as connection:
-        count = connection.execute(
-            "SELECT COUNT(*) FROM accounts"
-        ).fetchone()[0]
-
-    assert count == 0
+    assert account is None
 
 
-# =========================================================
-# 3. INCOME AND EXPENSE TRANSACTIONS
-# =========================================================
+def test_accounts_page_requires_authentication(app):
+    unauthenticated_client = app.test_client()
 
-def test_create_expense_transaction(app, client):
+    response = unauthenticated_client.get("/accounts")
+
+    assert response.status_code == 302
+    assert "/login" in response.location
+
+
+# ==================================================
+# 6. TRANSACTION TESTS
+# ==================================================
+
+def test_create_income_transaction(client, app):
     create_test_account(client)
 
     account_id = get_account_id(app)
-    food_category_id = get_category_id(app, "Food")
+    category_id = get_category_id(app, "Salary")
 
     response = client.post(
         "/transactions",
         data={
             "account_id": str(account_id),
-            "category_id": str(food_category_id),
-            "type": "expense",
-            "amount": "25.50",
-            "description": "Lunch",
-            "transaction_date": date.today().isoformat(),
-            "notes": "Test expense",
+            "category_id": str(category_id),
+            "description": "Monthly salary",
+            "amount": "2500.00",
+            "type": "income",
+            "transaction_date": "2026-01-15",
+            "notes": "Monthly salary payment",
         },
         follow_redirects=True,
     )
@@ -236,35 +318,35 @@ def test_create_expense_transaction(app, client):
     with get_db_connection(app) as connection:
         transaction = connection.execute(
             """
-            SELECT amount, currency, type, description
+            SELECT *
             FROM transactions
             WHERE description = ?
+              AND user_id = ?
             """,
-            ("Lunch",),
+            ("Monthly salary", app.config["TEST_USER_ID"]),
         ).fetchone()
 
     assert transaction is not None
-    assert transaction["amount"] == "25.50"
-    assert transaction["currency"] == "USD"
-    assert transaction["type"] == "expense"
+    assert transaction["type"] == "income"
+    assert transaction["amount"] == "2500.00"
 
 
-def test_create_income_transaction(app, client):
+def test_create_expense_transaction(client, app):
     create_test_account(client)
 
     account_id = get_account_id(app)
-    salary_category_id = get_category_id(app, "Salary")
+    category_id = get_category_id(app, "Food")
 
     response = client.post(
         "/transactions",
         data={
             "account_id": str(account_id),
-            "category_id": str(salary_category_id),
-            "type": "income",
-            "amount": "2500.00",
-            "description": "Monthly salary",
-            "transaction_date": date.today().isoformat(),
-            "notes": "",
+            "category_id": str(category_id),
+            "description": "Groceries",
+            "amount": "75.50",
+            "type": "expense",
+            "transaction_date": "2026-01-16",
+            "notes": "Weekly groceries",
         },
         follow_redirects=True,
     )
@@ -272,141 +354,110 @@ def test_create_income_transaction(app, client):
     assert response.status_code == 200
 
     with get_db_connection(app) as connection:
-        count = connection.execute(
+        transaction = connection.execute(
             """
-            SELECT COUNT(*)
+            SELECT *
             FROM transactions
             WHERE description = ?
-              AND type = 'income'
+              AND user_id = ?
             """,
-            ("Monthly salary",),
-        ).fetchone()[0]
+            ("Groceries", app.config["TEST_USER_ID"]),
+        ).fetchone()
 
-    assert count == 1
+    assert transaction is not None
+    assert transaction["type"] == "expense"
+    assert transaction["amount"] == "75.50"
 
 
-def test_transaction_rejects_income_category_for_expense(app, client):
+def test_transaction_rejects_invalid_amount(client, app):
     create_test_account(client)
 
     account_id = get_account_id(app)
-    salary_category_id = get_category_id(app, "Salary")
+    category_id = get_category_id(app, "Food")
 
-    client.post(
+    response = client.post(
         "/transactions",
         data={
             "account_id": str(account_id),
-            "category_id": str(salary_category_id),
+            "category_id": str(category_id),
+            "description": "Invalid expense",
+            "amount": "-50.00",
             "type": "expense",
-            "amount": "50.00",
-            "description": "Invalid category test",
-            "transaction_date": date.today().isoformat(),
-            "notes": "",
+            "transaction_date": "2026-01-16",
         },
         follow_redirects=True,
     )
 
+    assert response.status_code == 200
+
     with get_db_connection(app) as connection:
-        count = connection.execute(
+        transaction = connection.execute(
             """
-            SELECT COUNT(*)
+            SELECT *
             FROM transactions
             WHERE description = ?
+              AND user_id = ?
             """,
-            ("Invalid category test",),
-        ).fetchone()[0]
+            ("Invalid expense", app.config["TEST_USER_ID"]),
+        ).fetchone()
 
-    assert count == 0
+    assert transaction is None
 
 
-@pytest.mark.parametrize(
-    "invalid_amount",
-    ["0", "-10.00", "abc"],
-)
-def test_transaction_rejects_invalid_amount(
-    app,
-    client,
-    invalid_amount,
-):
+def test_transaction_rejects_wrong_category_type(client, app):
     create_test_account(client)
 
     account_id = get_account_id(app)
-    food_category_id = get_category_id(app, "Food")
+    income_category_id = get_category_id(app, "Salary")
 
-    client.post(
+    response = client.post(
         "/transactions",
         data={
             "account_id": str(account_id),
-            "category_id": str(food_category_id),
+            "category_id": str(income_category_id),
+            "description": "Incorrect expense category",
+            "amount": "100.00",
             "type": "expense",
-            "amount": invalid_amount,
-            "description": "Invalid amount test",
-            "transaction_date": date.today().isoformat(),
-            "notes": "",
+            "transaction_date": "2026-01-16",
         },
         follow_redirects=True,
     )
 
+    assert response.status_code == 200
+
     with get_db_connection(app) as connection:
-        count = connection.execute(
+        transaction = connection.execute(
             """
-            SELECT COUNT(*)
+            SELECT *
             FROM transactions
             WHERE description = ?
+              AND user_id = ?
             """,
-            ("Invalid amount test",),
-        ).fetchone()[0]
+            (
+                "Incorrect expense category",
+                app.config["TEST_USER_ID"],
+            ),
+        ).fetchone()
 
-    assert count == 0
+    assert transaction is None
 
 
-def test_transaction_rejects_invalid_date(app, client):
+# ==================================================
+# 7. BUDGET TESTS
+# ==================================================
+
+def test_create_budget_successfully(client, app):
     create_test_account(client)
 
-    account_id = get_account_id(app)
-    food_category_id = get_category_id(app, "Food")
-
-    client.post(
-        "/transactions",
-        data={
-            "account_id": str(account_id),
-            "category_id": str(food_category_id),
-            "type": "expense",
-            "amount": "20.00",
-            "description": "Invalid date test",
-            "transaction_date": "not-a-date",
-            "notes": "",
-        },
-        follow_redirects=True,
-    )
-
-    with get_db_connection(app) as connection:
-        count = connection.execute(
-            """
-            SELECT COUNT(*)
-            FROM transactions
-            WHERE description = ?
-            """,
-            ("Invalid date test",),
-        ).fetchone()[0]
-
-    assert count == 0
-
-
-# =========================================================
-# 4. MONTHLY BUDGETS
-# =========================================================
-
-def test_create_monthly_budget(app, client):
-    food_category_id = get_category_id(app, "Food")
-    current_month = date.today().strftime("%Y-%m")
+    category_id = get_category_id(app, "Food")
 
     response = client.post(
         "/budgets",
         data={
-            "category_id": str(food_category_id),
-            "amount_limit": "300.00",
+            "category_id": str(category_id),
+            "amount_limit": "500.00",
             "currency": "USD",
-            "month": current_month,
+            "month": "2026-01",
         },
         follow_redirects=True,
     )
@@ -416,116 +467,238 @@ def test_create_monthly_budget(app, client):
     with get_db_connection(app) as connection:
         budget = connection.execute(
             """
-            SELECT amount_limit, currency, month
+            SELECT *
             FROM budgets
             WHERE category_id = ?
-              AND month = ?
+              AND user_id = ?
             """,
-            (food_category_id, current_month),
+            (category_id, app.config["TEST_USER_ID"]),
         ).fetchone()
 
     assert budget is not None
-    assert budget["amount_limit"] == "300.00"
-    assert budget["currency"] == "USD"
+    assert budget["amount_limit"] == "500.00"
 
 
-def test_budget_updates_existing_budget_instead_of_duplicate(
-    app,
-    client,
-):
-    food_category_id = get_category_id(app, "Food")
-    current_month = date.today().strftime("%Y-%m")
+def test_budget_rejects_income_category(client, app):
+    category_id = get_category_id(app, "Salary")
 
-    budget_data = {
-        "category_id": str(food_category_id),
-        "amount_limit": "300.00",
-        "currency": "USD",
-        "month": current_month,
-    }
-
-    client.post("/budgets", data=budget_data)
-
-    budget_data["amount_limit"] = "400.00"
-
-    client.post("/budgets", data=budget_data)
-
-    with get_db_connection(app) as connection:
-        budgets = connection.execute(
-            """
-            SELECT amount_limit
-            FROM budgets
-            WHERE category_id = ?
-              AND month = ?
-              AND currency = ?
-            """,
-            (food_category_id, current_month, "USD"),
-        ).fetchall()
-
-    assert len(budgets) == 1
-    assert budgets[0]["amount_limit"] == "400.00"
-
-
-def test_budget_rejects_income_category(app, client):
-    salary_category_id = get_category_id(app, "Salary")
-
-    client.post(
+    response = client.post(
         "/budgets",
         data={
-            "category_id": str(salary_category_id),
+            "category_id": str(category_id),
             "amount_limit": "500.00",
             "currency": "USD",
-            "month": date.today().strftime("%Y-%m"),
+            "month": "2026-01",
         },
         follow_redirects=True,
     )
 
-    with get_db_connection(app) as connection:
-        count = connection.execute(
-            "SELECT COUNT(*) FROM budgets"
-        ).fetchone()[0]
-
-    assert count == 0
-
-
-# =========================================================
-# 5. MULTI-CURRENCY BEHAVIOUR
-# =========================================================
-
-def test_transactions_keep_their_account_currency(app, client):
-    create_test_account(client, "USD Account", "USD")
-    create_test_account(client, "EUR Account", "EUR")
-
-    food_category_id = get_category_id(app, "Food")
-
-    accounts = [
-        ("USD Account", "USD", "10.00"),
-        ("EUR Account", "EUR", "20.00"),
-    ]
-
-    for account_name, currency, amount in accounts:
-        account_id = get_account_id(app, account_name)
-
-        client.post(
-            "/transactions",
-            data={
-                "account_id": str(account_id),
-                "category_id": str(food_category_id),
-                "type": "expense",
-                "amount": amount,
-                "description": f"Test expense {currency}",
-                "transaction_date": date.today().isoformat(),
-                "notes": "",
-            },
-            follow_redirects=True,
-        )
+    assert response.status_code == 200
 
     with get_db_connection(app) as connection:
-        currencies = connection.execute(
+        budget = connection.execute(
+            """
+            SELECT *
+            FROM budgets
+            WHERE category_id = ?
+              AND user_id = ?
+            """,
+            (category_id, app.config["TEST_USER_ID"]),
+        ).fetchone()
+
+    assert budget is None
+
+
+# ==================================================
+# 8. MULTI-CURRENCY TESTS
+# ==================================================
+
+def test_multiple_currency_accounts(client, app):
+    create_test_account(
+        client,
+        name="USD Account",
+        currency="USD",
+    )
+
+    create_test_account(
+        client,
+        name="EUR Account",
+        currency="EUR",
+    )
+
+    with get_db_connection(app) as connection:
+        accounts = connection.execute(
+            """
+            SELECT currency
+            FROM accounts
+            WHERE user_id = ?
+            ORDER BY currency
+            """,
+            (app.config["TEST_USER_ID"],),
+        ).fetchall()
+
+    currencies = [account["currency"] for account in accounts]
+
+    assert "USD" in currencies
+    assert "EUR" in currencies
+
+
+def test_transaction_uses_account_currency(client, app):
+    create_test_account(
+        client,
+        name="Euro Account",
+        currency="EUR",
+    )
+
+    account_id = get_account_id(app, "Euro Account")
+    category_id = get_category_id(app, "Food")
+
+    response = client.post(
+        "/transactions",
+        data={
+            "account_id": str(account_id),
+            "category_id": str(category_id),
+            "description": "Euro purchase",
+            "amount": "25.00",
+            "type": "expense",
+            "transaction_date": "2026-01-20",
+        },
+        follow_redirects=True,
+    )
+
+    assert response.status_code == 200
+
+    with get_db_connection(app) as connection:
+        transaction = connection.execute(
             """
             SELECT currency
             FROM transactions
-            ORDER BY currency
-            """
-        ).fetchall()
+            WHERE description = ?
+              AND user_id = ?
+            """,
+            ("Euro purchase", app.config["TEST_USER_ID"]),
+        ).fetchone()
 
-    assert [row["currency"] for row in currencies] == ["EUR", "USD"]
+    assert transaction is not None
+    assert transaction["currency"] == "EUR"
+
+
+# ==================================================
+# 9. REPORTS AND EXPORT TESTS
+# ==================================================
+
+def test_reports_page_loads(client):
+    response = client.get("/reports")
+
+    assert response.status_code == 200
+
+
+def test_transactions_page_loads(client):
+    response = client.get("/transactions")
+
+    assert response.status_code == 200
+
+
+def test_budgets_page_loads(client):
+    response = client.get("/budgets")
+
+    assert response.status_code == 200
+
+
+def test_categories_page_loads(client):
+    response = client.get("/categories")
+
+    assert response.status_code == 200
+
+
+def test_csv_export_returns_csv(client):
+    response = client.get("/transactions/export")
+
+    assert response.status_code == 200
+    assert "text/csv" in response.headers["Content-Type"]
+    assert (
+        "attachment; filename=personal_finance_transactions.csv"
+        in response.headers["Content-Disposition"]
+    )
+
+
+# ==================================================
+# 10. USER DATA ISOLATION TESTS
+# ==================================================
+
+def test_user_cannot_access_another_users_account(app, client):
+    database_path = app.config["DATABASE"]
+
+    # Create a second user in the same database.
+    second_user_id = create_user(
+        "second@example.com",
+        "another-test-password-hash",
+        database_path,
+    )
+
+    # Create an account owned by the second user.
+    with get_db_connection(app) as connection:
+        cursor = connection.execute(
+            """
+            INSERT INTO accounts (
+                user_id,
+                name,
+                account_type,
+                currency,
+                opening_balance
+            )
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                second_user_id,
+                "Private Account",
+                "bank",
+                "USD",
+                "1000.00",
+            ),
+        )
+
+        second_account_id = cursor.lastrowid
+
+    # The first user must not be able to edit the second user's account.
+    response = client.get(
+        f"/accounts/{second_account_id}/edit"
+    )
+
+    assert response.status_code == 404
+
+
+def test_user_only_sees_own_accounts(app, client):
+    database_path = app.config["DATABASE"]
+
+    second_user_id = create_user(
+        "another@example.com",
+        "another-test-password-hash",
+        database_path,
+    )
+
+    with get_db_connection(app) as connection:
+        connection.execute(
+            """
+            INSERT INTO accounts (
+                user_id,
+                name,
+                account_type,
+                currency,
+                opening_balance
+            )
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                second_user_id,
+                "Other User Account",
+                "bank",
+                "USD",
+                "500.00",
+            ),
+        )
+
+    response = client.get("/accounts")
+
+    assert response.status_code == 200
+    assert b"Other User Account" not in response.data

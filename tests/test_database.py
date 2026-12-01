@@ -20,6 +20,7 @@ import pytest
 
 from src.database import (
     init_db,
+    create_user,
     database_connection,
     get_connection,
     get_categories,
@@ -28,7 +29,7 @@ from src.database import (
 
 
 # ==================================================
-# 1. TEST FIXTURE
+# 1. TEST FIXTURES
 # ==================================================
 
 @pytest.fixture
@@ -45,29 +46,56 @@ def database_path(tmp_path):
     return db_path
 
 
+@pytest.fixture
+def user_id(database_path):
+    """
+    Create a test user and return the generated user ID.
+
+    Default categories are created automatically when
+    create_user() is executed.
+    """
+
+    return create_user(
+        "database-test@example.com",
+        "test-password-hash",
+        database_path,
+    )
+
+
 # ==================================================
 # 2. HELPER FUNCTIONS
 # ==================================================
 
-def create_account(db_path, currency="USD"):
-    """Create a test financial account."""
+def create_account(db_path, user_id, currency="USD"):
+    """Create a test financial account belonging to a user."""
 
     with database_connection(db_path) as connection:
 
         cursor = connection.execute(
             """
-            INSERT INTO accounts
-                (name, account_type, currency, opening_balance)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO accounts (
+                user_id,
+                name,
+                account_type,
+                currency,
+                opening_balance
+            )
+            VALUES (?, ?, ?, ?, ?)
             """,
-            ("Test Account", "bank", currency, "1000.00"),
+            (
+                user_id,
+                "Test Account",
+                "bank",
+                currency,
+                "1000.00",
+            ),
         )
 
         return cursor.lastrowid
 
 
-def get_category_id(db_path, name, category_type):
-    """Retrieve a category ID."""
+def get_category_id(db_path, user_id, name, category_type):
+    """Retrieve a category ID belonging to a specific user."""
 
     with database_connection(db_path) as connection:
 
@@ -75,16 +103,23 @@ def get_category_id(db_path, name, category_type):
             """
             SELECT category_id
             FROM categories
-            WHERE name = ? AND type = ?
+            WHERE user_id = ?
+              AND name = ?
+              AND type = ?
             """,
-            (name, category_type),
+            (user_id, name, category_type),
         ).fetchone()
+
+        assert result is not None, (
+            f"Category '{name}' ({category_type}) was not found."
+        )
 
         return result["category_id"]
 
 
 def create_transaction(
     db_path,
+    user_id,
     account_id,
     category_id,
     transaction_type="expense",
@@ -97,6 +132,7 @@ def create_transaction(
         connection.execute(
             """
             INSERT INTO transactions (
+                user_id,
                 account_id,
                 category_id,
                 description,
@@ -105,9 +141,10 @@ def create_transaction(
                 type,
                 transaction_date
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
+                user_id,
                 account_id,
                 category_id,
                 "Test transaction",
@@ -130,7 +167,7 @@ def test_database_initialisation(database_path):
 
 
 def test_required_tables_exist(database_path):
-    """All four application tables should exist."""
+    """All application tables should exist."""
 
     connection = get_connection(database_path)
 
@@ -146,6 +183,7 @@ def test_required_tables_exist(database_path):
         table_names = {row["name"] for row in tables}
 
         expected_tables = {
+            "users",
             "accounts",
             "categories",
             "transactions",
@@ -158,18 +196,18 @@ def test_required_tables_exist(database_path):
         connection.close()
 
 
-def test_default_categories(database_path):
+def test_default_categories(database_path, user_id):
     """The database should contain ten default categories."""
 
-    categories = get_categories(database_path)
+    categories = get_categories(user_id, database_path)
 
     assert len(categories) == 10
 
 
-def test_default_category_types(database_path):
+def test_default_category_types(database_path, user_id):
     """Default categories should have the expected types."""
 
-    categories = get_categories(database_path)
+    categories = get_categories(user_id, database_path)
 
     income_categories = [
         category for category in categories
@@ -185,12 +223,18 @@ def test_default_category_types(database_path):
     assert len(expense_categories) == 7
 
 
-def test_database_initialisation_is_repeatable(database_path):
-    """Initialising the database twice must not duplicate categories."""
+def test_database_initialisation_is_repeatable(
+    database_path,
+    user_id,
+):
+    """
+    Initialising the database twice must not duplicate
+    existing tables or the user's default categories.
+    """
 
     init_db(database_path)
 
-    categories = get_categories(database_path)
+    categories = get_categories(user_id, database_path)
 
     assert len(categories) == 10
 
@@ -215,11 +259,17 @@ def test_foreign_keys_are_enabled(database_path):
         connection.close()
 
 
-def test_transaction_requires_valid_account(database_path):
+def test_transaction_requires_valid_account(
+    database_path,
+    user_id,
+):
     """A transaction cannot reference a nonexistent account."""
 
     expense_id = get_category_id(
-        database_path, "Food", "expense"
+        database_path,
+        user_id,
+        "Food",
+        "expense",
     )
 
     with pytest.raises(sqlite3.IntegrityError):
@@ -229,6 +279,7 @@ def test_transaction_requires_valid_account(database_path):
             connection.execute(
                 """
                 INSERT INTO transactions (
+                    user_id,
                     account_id,
                     category_id,
                     description,
@@ -237,9 +288,10 @@ def test_transaction_requires_valid_account(database_path):
                     type,
                     transaction_date
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
+                    user_id,
                     9999,
                     expense_id,
                     "Invalid account transaction",
@@ -255,17 +307,24 @@ def test_transaction_requires_valid_account(database_path):
 # 5. TRANSACTION VALIDATION TESTS
 # ==================================================
 
-def test_valid_transaction_can_be_created(database_path):
+def test_valid_transaction_can_be_created(
+    database_path,
+    user_id,
+):
     """A valid transaction should be inserted successfully."""
 
-    account_id = create_account(database_path)
+    account_id = create_account(database_path, user_id)
 
     expense_id = get_category_id(
-        database_path, "Food", "expense"
+        database_path,
+        user_id,
+        "Food",
+        "expense",
     )
 
     create_transaction(
         database_path,
+        user_id,
         account_id,
         expense_id,
     )
@@ -273,44 +332,67 @@ def test_valid_transaction_can_be_created(database_path):
     with database_connection(database_path) as connection:
 
         result = connection.execute(
-            "SELECT COUNT(*) FROM transactions"
+            """
+            SELECT COUNT(*)
+            FROM transactions
+            WHERE user_id = ?
+            """,
+            (user_id,),
         ).fetchone()[0]
 
     assert result == 1
 
 
-def test_transaction_category_must_match_type(database_path):
+def test_transaction_category_must_match_type(
+    database_path,
+    user_id,
+):
     """An expense transaction cannot use an income category."""
 
-    account_id = create_account(database_path)
+    account_id = create_account(database_path, user_id)
 
     income_id = get_category_id(
-        database_path, "Salary", "income"
+        database_path,
+        user_id,
+        "Salary",
+        "income",
     )
 
     with pytest.raises(sqlite3.IntegrityError):
 
         create_transaction(
             database_path,
+            user_id,
             account_id,
             income_id,
             transaction_type="expense",
         )
 
 
-def test_transaction_currency_must_match_account(database_path):
+def test_transaction_currency_must_match_account(
+    database_path,
+    user_id,
+):
     """A transaction currency must match its account currency."""
 
-    account_id = create_account(database_path, currency="USD")
+    account_id = create_account(
+        database_path,
+        user_id,
+        currency="USD",
+    )
 
     expense_id = get_category_id(
-        database_path, "Food", "expense"
+        database_path,
+        user_id,
+        "Food",
+        "expense",
     )
 
     with pytest.raises(sqlite3.IntegrityError):
 
         create_transaction(
             database_path,
+            user_id,
             account_id,
             expense_id,
             transaction_type="expense",
@@ -322,11 +404,17 @@ def test_transaction_currency_must_match_account(database_path):
 # 6. BUDGET VALIDATION TESTS
 # ==================================================
 
-def test_valid_budget_can_be_created(database_path):
+def test_valid_budget_can_be_created(
+    database_path,
+    user_id,
+):
     """A budget using an expense category should be accepted."""
 
     food_id = get_category_id(
-        database_path, "Food", "expense"
+        database_path,
+        user_id,
+        "Food",
+        "expense",
     )
 
     with database_connection(database_path) as connection:
@@ -334,28 +422,46 @@ def test_valid_budget_can_be_created(database_path):
         connection.execute(
             """
             INSERT INTO budgets (
+                user_id,
                 category_id,
                 amount_limit,
                 currency,
                 month
             )
-            VALUES (?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?)
             """,
-            (food_id, "300.00", "USD", "2026-12"),
+            (
+                user_id,
+                food_id,
+                "300.00",
+                "USD",
+                "2026-12",
+            ),
         )
 
         result = connection.execute(
-            "SELECT COUNT(*) FROM budgets"
+            """
+            SELECT COUNT(*)
+            FROM budgets
+            WHERE user_id = ?
+            """,
+            (user_id,),
         ).fetchone()[0]
 
     assert result == 1
 
 
-def test_budget_cannot_use_income_category(database_path):
+def test_budget_cannot_use_income_category(
+    database_path,
+    user_id,
+):
     """An income category cannot be used for a budget."""
 
     salary_id = get_category_id(
-        database_path, "Salary", "income"
+        database_path,
+        user_id,
+        "Salary",
+        "income",
     )
 
     with pytest.raises(sqlite3.IntegrityError):
@@ -365,25 +471,38 @@ def test_budget_cannot_use_income_category(database_path):
             connection.execute(
                 """
                 INSERT INTO budgets (
+                    user_id,
                     category_id,
                     amount_limit,
                     currency,
                     month
                 )
-                VALUES (?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?)
                 """,
-                (salary_id, "500.00", "USD", "2026-12"),
+                (
+                    user_id,
+                    salary_id,
+                    "500.00",
+                    "USD",
+                    "2026-12",
+                ),
             )
 
 
-def test_duplicate_budget_is_rejected(database_path):
+def test_duplicate_budget_is_rejected(
+    database_path,
+    user_id,
+):
     """
     A category cannot have two budgets for the same
     month and currency.
     """
 
     food_id = get_category_id(
-        database_path, "Food", "expense"
+        database_path,
+        user_id,
+        "Food",
+        "expense",
     )
 
     with database_connection(database_path) as connection:
@@ -391,14 +510,21 @@ def test_duplicate_budget_is_rejected(database_path):
         connection.execute(
             """
             INSERT INTO budgets (
+                user_id,
                 category_id,
                 amount_limit,
                 currency,
                 month
             )
-            VALUES (?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?)
             """,
-            (food_id, "300.00", "USD", "2026-12"),
+            (
+                user_id,
+                food_id,
+                "300.00",
+                "USD",
+                "2026-12",
+            ),
         )
 
     with pytest.raises(sqlite3.IntegrityError):
@@ -408,14 +534,21 @@ def test_duplicate_budget_is_rejected(database_path):
             connection.execute(
                 """
                 INSERT INTO budgets (
+                    user_id,
                     category_id,
                     amount_limit,
                     currency,
                     month
                 )
-                VALUES (?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?)
                 """,
-                (food_id, "400.00", "USD", "2026-12"),
+                (
+                    user_id,
+                    food_id,
+                    "400.00",
+                    "USD",
+                    "2026-12",
+                ),
             )
 
 
@@ -423,17 +556,24 @@ def test_duplicate_budget_is_rejected(database_path):
 # 7. ACCOUNT VALIDATION TESTS
 # ==================================================
 
-def test_account_currency_cannot_change_after_transactions(database_path):
+def test_account_currency_cannot_change_after_transactions(
+    database_path,
+    user_id,
+):
     """An account currency cannot change after transactions exist."""
 
-    account_id = create_account(database_path)
+    account_id = create_account(database_path, user_id)
 
     expense_id = get_category_id(
-        database_path, "Food", "expense"
+        database_path,
+        user_id,
+        "Food",
+        "expense",
     )
 
     create_transaction(
         database_path,
+        user_id,
         account_id,
         expense_id,
     )
@@ -447,17 +587,21 @@ def test_account_currency_cannot_change_after_transactions(database_path):
                 UPDATE accounts
                 SET currency = ?
                 WHERE account_id = ?
+                  AND user_id = ?
                 """,
-                ("EUR", account_id),
+                ("EUR", account_id, user_id),
             )
 
 
-def test_get_accounts_returns_created_account(database_path):
+def test_get_accounts_returns_created_account(
+    database_path,
+    user_id,
+):
     """The account retrieval function should return created accounts."""
 
-    create_account(database_path)
+    create_account(database_path, user_id)
 
-    accounts = get_accounts(database_path)
+    accounts = get_accounts(user_id, database_path)
 
     assert len(accounts) == 1
     assert accounts[0]["name"] == "Test Account"
@@ -468,7 +612,10 @@ def test_get_accounts_returns_created_account(database_path):
 # 8. DATABASE TRANSACTION MANAGEMENT TESTS
 # ==================================================
 
-def test_database_transaction_rolls_back_on_error(database_path):
+def test_database_transaction_rolls_back_on_error(
+    database_path,
+    user_id,
+):
     """Changes should be rolled back when an exception occurs."""
 
     with pytest.raises(RuntimeError):
@@ -478,14 +625,21 @@ def test_database_transaction_rolls_back_on_error(database_path):
             connection.execute(
                 """
                 INSERT INTO accounts (
+                    user_id,
                     name,
                     account_type,
                     currency,
                     opening_balance
                 )
-                VALUES (?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?)
                 """,
-                ("Rollback Account", "bank", "USD", "0"),
+                (
+                    user_id,
+                    "Rollback Account",
+                    "bank",
+                    "USD",
+                    "0",
+                ),
             )
 
             raise RuntimeError("Simulated database failure")
@@ -496,9 +650,10 @@ def test_database_transaction_rolls_back_on_error(database_path):
             """
             SELECT COUNT(*)
             FROM accounts
-            WHERE name = ?
+            WHERE user_id = ?
+              AND name = ?
             """,
-            ("Rollback Account",),
+            (user_id, "Rollback Account"),
         ).fetchone()[0]
 
     assert result == 0

@@ -1,0 +1,197 @@
+
+{% extends "base.html" %}
+{% block title %}Transactions | Personal Finance Tracker{% endblock %}
+
+{% block content %}
+<h1>Transactions</h1>
+<p class="muted">Record and review your income and expenses.</p>
+
+<section class="panel">
+    <h2>Add a transaction</h2>
+    {% if accounts and categories %}
+    <form method="POST" action="{{ url_for('transactions') }}" class="form-grid">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+        <div>
+            <label for="type">Transaction type</label>
+            <select id="type" name="type" required>
+                <option value="expense">Expense</option>
+                <option value="income">Income</option>
+            </select>
+        </div>
+
+        <div>
+            <label for="account_id">Account</label>
+            <select id="account_id" name="account_id" required>
+                <option value="">Select account</option>
+                {% for account in accounts %}
+                <option value="{{ account.account_id }}">
+                    {{ account.name }} ({{ account.currency }})
+                </option>
+                {% endfor %}
+            </select>
+        </div>
+
+        <div>
+            <label for="category_id">Category</label>
+            <select id="category_id" name="category_id" required>
+                <option value="">Select category</option>
+                {% for category in categories %}
+                <option value="{{ category.category_id }}" data-type="{{ category.type }}">
+                    {{ category.name }} ({{ category.type|title }})
+                </option>
+                {% endfor %}
+            </select>
+        </div>
+
+        <div>
+            <label for="amount">Amount</label>
+            <input id="amount" name="amount" type="number" min="0.01"
+                   step="0.01" required>
+        </div>
+
+        <div>
+            <label for="description">Description</label>
+            <input id="description" name="description" required maxlength="120"
+                   placeholder="e.g. Monthly groceries">
+        </div>
+
+        <div>
+            <label for="transaction_date">Date</label>
+            <input id="transaction_date" name="transaction_date" type="date"
+                   required value="{{ today }}">
+        </div>
+
+        <div class="form-grid-full">
+            <label for="notes">Notes (optional)</label>
+            <textarea id="notes" name="notes" rows="2" maxlength="500"></textarea>
+        </div>
+
+        <div class="form-actions">
+            <button type="submit" class="button button-primary">Save transaction</button>
+        </div>
+    </form>
+    {% else %}
+    <p class="empty-state">
+        Before recording transactions, create at least one account and the required categories.
+    </p>
+    <a href="{{ url_for('accounts') }}" class="text-link">Create an account</a>
+    <a href="{{ url_for('categories') }}" class="text-link">Manage categories</a>
+    {% endif %}
+</section>
+
+<section class="section">
+    <div class="section-heading">
+        <h2>Transaction history</h2>
+        <a href="{{ url_for('export_transactions') }}" class="button button-outline">
+            Export CSV
+        </a>
+    </div>
+
+    <form method="GET" action="{{ url_for('transactions') }}" class="filter-form">
+        <div>
+            <label for="filter_type">Type</label>
+            <select id="filter_type" name="type">
+                <option value="">All</option>
+                <option value="income" {% if request.args.get('type') == 'income' %}selected{% endif %}>Income</option>
+                <option value="expense" {% if request.args.get('type') == 'expense' %}selected{% endif %}>Expense</option>
+            </select>
+        </div>
+        <div>
+            <label for="filter_currency">Currency</label>
+            <input id="filter_currency" name="currency" maxlength="3"
+                   value="{{ request.args.get('currency', '') }}" placeholder="USD">
+        </div>
+        <div>
+            <label for="start_date">From</label>
+            <input id="start_date" name="start_date" type="date"
+                   value="{{ request.args.get('start_date', '') }}">
+        </div>
+        <div>
+            <label for="end_date">To</label>
+            <input id="end_date" name="end_date" type="date"
+                   value="{{ request.args.get('end_date', '') }}">
+        </div>
+        <div class="filter-actions">
+            <button type="submit" class="button button-primary">Apply filters</button>
+            <a href="{{ url_for('transactions') }}" class="button button-outline">Clear</a>
+        </div>
+    </form>
+
+    {% if transactions %}
+    <div class="table-wrapper">
+        <table>
+            <thead>
+                <tr>
+                    <th>Date</th>
+                    <th>Description</th>
+                    <th>Category</th>
+                    <th>Account</th>
+                    <th>Type</th>
+                    <th>Amount</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for transaction in transactions %}
+                <tr>
+                    <td>{{ transaction.transaction_date }}</td>
+                    <td>{{ transaction.description }}</td>
+                    <td>{{ transaction.category_name }}</td>
+                    <td>{{ transaction.account_name }}</td>
+                    <td>{{ transaction.type|title }}</td>
+                    <td>{{ transaction.amount }} {{ transaction.currency }}</td>
+                    <td class="action-cell">
+                        <a href="{{ url_for('edit_transaction', transaction_id=transaction.transaction_id) }}"
+                           class="text-link">Edit</a>
+                        <form method="POST"
+                              action="{{ url_for('delete_transaction', transaction_id=transaction.transaction_id) }}"
+                              onsubmit="return confirm('Delete this transaction?');">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <button type="submit" class="text-button danger-text">Delete</button>
+                        </form>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="empty-state">No transactions match your filters.</p>
+    {% endif %}
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+document.addEventListener("DOMContentLoaded", function () {
+    const typeSelect = document.getElementById("type");
+    const categorySelect = document.getElementById("category_id");
+
+    if (!typeSelect || !categorySelect) return;
+
+    function filterCategories() {
+        const selectedType = typeSelect.value;
+        let selectedOptionStillValid = false;
+
+        Array.from(categorySelect.options).forEach(function (option) {
+            if (!option.value) return;
+
+            const visible = option.dataset.type === selectedType;
+            option.hidden = !visible;
+
+            if (visible && option.selected) {
+                selectedOptionStillValid = true;
+            }
+        });
+
+        if (!selectedOptionStillValid) {
+            categorySelect.value = "";
+        }
+    }
+
+    typeSelect.addEventListener("change", filterCategories);
+    filterCategories();
+});
+</script>
+{% endblock %}

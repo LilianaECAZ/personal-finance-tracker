@@ -2,7 +2,7 @@
 """
 Personal Finance Tracker
 Database configuration, connection management,
-schema creation and default data initialisation.
+schema creation, user ownership and default categories.
 """
 
 import sqlite3
@@ -15,12 +15,9 @@ from contextlib import contextmanager
 # ==================================================
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-
 INSTANCE_DIR = BASE_DIR / "instance"
-
 DEFAULT_DB = INSTANCE_DIR / "personal_finance.db"
 
-# Compatibility aliases for application configuration
 DATABASE = DEFAULT_DB
 DATABASE_PATH = DEFAULT_DB
 
@@ -30,25 +27,13 @@ DATABASE_PATH = DEFAULT_DB
 # ==================================================
 
 def get_connection(db_path=None):
-    """
-    Create a SQLite database connection.
-
-    Args:
-        db_path: Optional custom database path.
-                 Mainly used for automated testing.
-
-    Returns:
-        sqlite3.Connection
-    """
+    """Create a SQLite database connection."""
 
     path = Path(db_path) if db_path else DEFAULT_DB
-
     path.parent.mkdir(parents=True, exist_ok=True)
 
     connection = sqlite3.connect(str(path))
-
     connection.row_factory = sqlite3.Row
-
     connection.execute("PRAGMA foreign_keys = ON")
 
     return connection
@@ -56,38 +41,65 @@ def get_connection(db_path=None):
 
 @contextmanager
 def database_connection(db_path=None):
-    """
-    Manage database transactions.
-
-    Commits when successful.
-    Rolls back when an exception occurs.
-    Always closes the connection.
-    """
+    """Manage database transactions and connections."""
 
     connection = get_connection(db_path)
 
     try:
         yield connection
         connection.commit()
-
     except Exception:
         connection.rollback()
         raise
-
     finally:
         connection.close()
 
 
 # ==================================================
-# 3. DATABASE INITIALISATION
+# 3. DEFAULT CATEGORIES
+# ==================================================
+
+DEFAULT_CATEGORIES = [
+    ("Salary", "income"),
+    ("Freelance", "income"),
+    ("Other Income", "income"),
+    ("Food", "expense"),
+    ("Housing", "expense"),
+    ("Transportation", "expense"),
+    ("Healthcare", "expense"),
+    ("Utilities", "expense"),
+    ("Entertainment", "expense"),
+    ("Other Expenses", "expense"),
+]
+
+
+def create_default_categories(user_id, db_path=None):
+    """Create the default categories for a specific user."""
+
+    with database_connection(db_path) as connection:
+        connection.executemany(
+            """
+            INSERT OR IGNORE INTO categories
+                (user_id, name, type)
+            VALUES (?, ?, ?)
+            """,
+            [
+                (user_id, name, category_type)
+                for name, category_type in DEFAULT_CATEGORIES
+            ],
+        )
+
+
+# ==================================================
+# 4. DATABASE INITIALISATION
 # ==================================================
 
 def init_db(db_path=None):
     """
-    Create the database tables, constraints,
-    indexes and default categories.
+    Create all tables, constraints, triggers and indexes.
 
-    Safe to execute multiple times.
+    This creates a fresh schema. It does not migrate
+    an existing database with the previous schema.
     """
 
     with database_connection(db_path) as connection:
@@ -96,16 +108,36 @@ def init_db(db_path=None):
 
         PRAGMA foreign_keys = ON;
 
+        -- ==========================================
+        -- TABLE 1: USERS
+        -- ==========================================
+
+        CREATE TABLE IF NOT EXISTS users (
+
+            user_id INTEGER PRIMARY KEY AUTOINCREMENT,
+
+            email TEXT NOT NULL COLLATE NOCASE UNIQUE,
+
+            password_hash TEXT NOT NULL,
+
+            created_at TEXT NOT NULL
+                DEFAULT CURRENT_TIMESTAMP
+
+        );
+
 
         -- ==========================================
-        -- TABLE 1: ACCOUNTS
+        -- TABLE 2: ACCOUNTS
         -- ==========================================
 
         CREATE TABLE IF NOT EXISTS accounts (
 
             account_id INTEGER PRIMARY KEY AUTOINCREMENT,
 
-            name TEXT NOT NULL,
+            user_id INTEGER NOT NULL,
+
+            name TEXT NOT NULL
+                CHECK (length(trim(name)) BETWEEN 2 AND 80),
 
             account_type TEXT NOT NULL
                 CHECK (
@@ -136,20 +168,29 @@ def init_db(db_path=None):
             updated_at TEXT NOT NULL
                 DEFAULT CURRENT_TIMESTAMP,
 
-            UNIQUE(name, currency)
+            FOREIGN KEY (user_id)
+                REFERENCES users(user_id)
+                ON DELETE CASCADE,
+
+            UNIQUE(account_id, user_id),
+
+            UNIQUE(user_id, name, currency)
 
         );
 
 
         -- ==========================================
-        -- TABLE 2: CATEGORIES
+        -- TABLE 3: CATEGORIES
         -- ==========================================
 
         CREATE TABLE IF NOT EXISTS categories (
 
             category_id INTEGER PRIMARY KEY AUTOINCREMENT,
 
-            name TEXT NOT NULL,
+            user_id INTEGER NOT NULL,
+
+            name TEXT NOT NULL
+                CHECK (length(trim(name)) BETWEEN 2 AND 50),
 
             type TEXT NOT NULL
                 CHECK (type IN ('income', 'expense')),
@@ -157,24 +198,33 @@ def init_db(db_path=None):
             created_at TEXT NOT NULL
                 DEFAULT CURRENT_TIMESTAMP,
 
-            UNIQUE(name, type)
+            FOREIGN KEY (user_id)
+                REFERENCES users(user_id)
+                ON DELETE CASCADE,
+
+            UNIQUE(category_id, user_id),
+
+            UNIQUE(user_id, name, type)
 
         );
 
 
         -- ==========================================
-        -- TABLE 3: TRANSACTIONS
+        -- TABLE 4: TRANSACTIONS
         -- ==========================================
 
         CREATE TABLE IF NOT EXISTS transactions (
 
             transaction_id INTEGER PRIMARY KEY AUTOINCREMENT,
 
+            user_id INTEGER NOT NULL,
+
             account_id INTEGER NOT NULL,
 
             category_id INTEGER NOT NULL,
 
-            description TEXT NOT NULL,
+            description TEXT NOT NULL
+                CHECK (length(trim(description)) > 0),
 
             amount TEXT NOT NULL
                 CHECK (
@@ -206,24 +256,30 @@ def init_db(db_path=None):
             updated_at TEXT NOT NULL
                 DEFAULT CURRENT_TIMESTAMP,
 
-            FOREIGN KEY (account_id)
-                REFERENCES accounts(account_id)
-                ON DELETE RESTRICT,
+            FOREIGN KEY (user_id)
+                REFERENCES users(user_id)
+                ON DELETE CASCADE,
 
-            FOREIGN KEY (category_id)
-                REFERENCES categories(category_id)
-                ON DELETE RESTRICT
+            FOREIGN KEY (account_id, user_id)
+                REFERENCES accounts(account_id, user_id)
+                ON DELETE CASCADE,
+
+            FOREIGN KEY (category_id, user_id)
+                REFERENCES categories(category_id, user_id)
+                ON DELETE CASCADE
 
         );
 
 
         -- ==========================================
-        -- TABLE 4: BUDGETS
+        -- TABLE 5: BUDGETS
         -- ==========================================
 
         CREATE TABLE IF NOT EXISTS budgets (
 
             budget_id INTEGER PRIMARY KEY AUTOINCREMENT,
+
+            user_id INTEGER NOT NULL,
 
             category_id INTEGER NOT NULL,
 
@@ -254,9 +310,13 @@ def init_db(db_path=None):
             updated_at TEXT NOT NULL
                 DEFAULT CURRENT_TIMESTAMP,
 
-            FOREIGN KEY (category_id)
-                REFERENCES categories(category_id)
-                ON DELETE RESTRICT,
+            FOREIGN KEY (user_id)
+                REFERENCES users(user_id)
+                ON DELETE CASCADE,
+
+            FOREIGN KEY (category_id, user_id)
+                REFERENCES categories(category_id, user_id)
+                ON DELETE CASCADE,
 
             UNIQUE(category_id, month, currency)
 
@@ -264,7 +324,7 @@ def init_db(db_path=None):
 
 
         -- ==========================================
-        -- 4. DATA INTEGRITY TRIGGERS
+        -- 5. DATA INTEGRITY TRIGGERS
         -- ==========================================
 
         -- Transaction category must match transaction type.
@@ -277,50 +337,42 @@ def init_db(db_path=None):
         FOR EACH ROW
 
         WHEN NOT EXISTS (
-
             SELECT 1
             FROM categories
-
             WHERE category_id = NEW.category_id
-            AND type = NEW.type
-
+              AND user_id = NEW.user_id
+              AND type = NEW.type
         )
 
         BEGIN
-
             SELECT RAISE(
                 ABORT,
                 'Transaction type must match category type'
             );
-
         END;
 
 
         CREATE TRIGGER IF NOT EXISTS
         validate_transaction_category_update
 
-        BEFORE UPDATE OF category_id, type
+        BEFORE UPDATE OF category_id, type, user_id
         ON transactions
 
         FOR EACH ROW
 
         WHEN NOT EXISTS (
-
             SELECT 1
             FROM categories
-
             WHERE category_id = NEW.category_id
-            AND type = NEW.type
-
+              AND user_id = NEW.user_id
+              AND type = NEW.type
         )
 
         BEGIN
-
             SELECT RAISE(
                 ABORT,
                 'Transaction type must match category type'
             );
-
         END;
 
 
@@ -334,54 +386,46 @@ def init_db(db_path=None):
         FOR EACH ROW
 
         WHEN NOT EXISTS (
-
             SELECT 1
             FROM accounts
-
             WHERE account_id = NEW.account_id
-            AND currency = NEW.currency
-
+              AND user_id = NEW.user_id
+              AND currency = NEW.currency
         )
 
         BEGIN
-
             SELECT RAISE(
                 ABORT,
                 'Transaction currency must match account currency'
             );
-
         END;
 
 
         CREATE TRIGGER IF NOT EXISTS
         validate_transaction_currency_update
 
-        BEFORE UPDATE OF account_id, currency
+        BEFORE UPDATE OF account_id, currency, user_id
         ON transactions
 
         FOR EACH ROW
 
         WHEN NOT EXISTS (
-
             SELECT 1
             FROM accounts
-
             WHERE account_id = NEW.account_id
-            AND currency = NEW.currency
-
+              AND user_id = NEW.user_id
+              AND currency = NEW.currency
         )
 
         BEGIN
-
             SELECT RAISE(
                 ABORT,
                 'Transaction currency must match account currency'
             );
-
         END;
 
 
-        -- Budgets must belong to expense categories.
+        -- Budgets must use expense categories.
 
         CREATE TRIGGER IF NOT EXISTS
         validate_budget_category_insert
@@ -391,54 +435,46 @@ def init_db(db_path=None):
         FOR EACH ROW
 
         WHEN NOT EXISTS (
-
             SELECT 1
             FROM categories
-
             WHERE category_id = NEW.category_id
-            AND type = 'expense'
-
+              AND user_id = NEW.user_id
+              AND type = 'expense'
         )
 
         BEGIN
-
             SELECT RAISE(
                 ABORT,
                 'Budgets must use expense categories'
             );
-
         END;
 
 
         CREATE TRIGGER IF NOT EXISTS
         validate_budget_category_update
 
-        BEFORE UPDATE OF category_id
+        BEFORE UPDATE OF category_id, user_id
         ON budgets
 
         FOR EACH ROW
 
         WHEN NOT EXISTS (
-
             SELECT 1
             FROM categories
-
             WHERE category_id = NEW.category_id
-            AND type = 'expense'
-
+              AND user_id = NEW.user_id
+              AND type = 'expense'
         )
 
         BEGIN
-
             SELECT RAISE(
                 ABORT,
                 'Budgets must use expense categories'
             );
-
         END;
 
 
-        -- Prevent account currency changes when transactions exist.
+        -- Prevent changing account currency after transactions exist.
 
         CREATE TRIGGER IF NOT EXISTS
         prevent_account_currency_change
@@ -448,28 +484,22 @@ def init_db(db_path=None):
         FOR EACH ROW
 
         WHEN EXISTS (
-
             SELECT 1
             FROM transactions
-
             WHERE account_id = OLD.account_id
-
         )
-
         AND NEW.currency != OLD.currency
 
         BEGIN
-
             SELECT RAISE(
                 ABORT,
                 'Cannot change currency of an account with transactions'
             );
-
         END;
 
 
         -- ==========================================
-        -- 5. AUTOMATIC UPDATED_AT MANAGEMENT
+        -- 6. AUTOMATIC UPDATED_AT MANAGEMENT
         -- ==========================================
 
         CREATE TRIGGER IF NOT EXISTS
@@ -480,13 +510,9 @@ def init_db(db_path=None):
         FOR EACH ROW
 
         BEGIN
-
             UPDATE transactions
-
             SET updated_at = CURRENT_TIMESTAMP
-
             WHERE transaction_id = NEW.transaction_id;
-
         END;
 
 
@@ -498,13 +524,9 @@ def init_db(db_path=None):
         FOR EACH ROW
 
         BEGIN
-
             UPDATE budgets
-
             SET updated_at = CURRENT_TIMESTAMP
-
             WHERE budget_id = NEW.budget_id;
-
         END;
 
 
@@ -516,121 +538,149 @@ def init_db(db_path=None):
         FOR EACH ROW
 
         BEGIN
-
             UPDATE accounts
-
             SET updated_at = CURRENT_TIMESTAMP
-
             WHERE account_id = NEW.account_id;
-
         END;
 
 
         -- ==========================================
-        -- 6. DATABASE INDEXES
+        -- 7. DATABASE INDEXES
         -- ==========================================
 
         CREATE INDEX IF NOT EXISTS
-        idx_transactions_date
+        idx_accounts_user
+        ON accounts(user_id);
 
-        ON transactions(transaction_date);
+        CREATE INDEX IF NOT EXISTS
+        idx_categories_user
+        ON categories(user_id);
 
+        CREATE INDEX IF NOT EXISTS
+        idx_transactions_user_date
+        ON transactions(user_id, transaction_date);
 
         CREATE INDEX IF NOT EXISTS
         idx_transactions_account
-
-        ON transactions(account_id);
-
+        ON transactions(account_id, user_id);
 
         CREATE INDEX IF NOT EXISTS
         idx_transactions_category
-
-        ON transactions(category_id);
-
+        ON transactions(category_id, user_id);
 
         CREATE INDEX IF NOT EXISTS
         idx_transactions_type
-
-        ON transactions(type);
-
+        ON transactions(user_id, type);
 
         CREATE INDEX IF NOT EXISTS
-        idx_budgets_month
-
-        ON budgets(month);
-
+        idx_budgets_user_month
+        ON budgets(user_id, month);
 
         """)
 
 
-        # ==========================================
-        # 7. DEFAULT CATEGORIES
-        # ==========================================
-
-        default_categories = [
-
-            # Income
-            ("Salary", "income"),
-            ("Freelance", "income"),
-            ("Other Income", "income"),
-
-            # Expenses
-            ("Food", "expense"),
-            ("Housing", "expense"),
-            ("Transportation", "expense"),
-            ("Healthcare", "expense"),
-            ("Utilities", "expense"),
-            ("Entertainment", "expense"),
-            ("Other Expenses", "expense")
-
-        ]
-
-        connection.executemany("""
-
-            INSERT OR IGNORE INTO categories
-                (name, type)
-
-            VALUES (?, ?)
-
-        """, default_categories)
-
-
 # ==================================================
-# 8. DATABASE QUERY FUNCTIONS
+# 5. USER DATABASE FUNCTIONS
 # ==================================================
 
-def get_categories(db_path=None):
+def create_user(email, password_hash, db_path=None):
     """
-    Retrieve all available categories.
+    Create a user and their default categories.
+
+    Returns the new user ID.
     """
+
+    email = email.strip().lower()
 
     with database_connection(db_path) as connection:
 
-        rows = connection.execute("""
+        cursor = connection.execute(
+            """
+            INSERT INTO users (email, password_hash)
+            VALUES (?, ?)
+            """,
+            (email, password_hash),
+        )
 
-            SELECT
-                category_id,
-                name,
-                type
+        user_id = cursor.lastrowid
 
+        connection.executemany(
+            """
+            INSERT INTO categories (user_id, name, type)
+            VALUES (?, ?, ?)
+            """,
+            [
+                (user_id, name, category_type)
+                for name, category_type in DEFAULT_CATEGORIES
+            ],
+        )
+
+        return user_id
+
+
+def get_user_by_email(email, db_path=None):
+    """Retrieve a user by email address."""
+
+    with database_connection(db_path) as connection:
+
+        row = connection.execute(
+            """
+            SELECT user_id, email, password_hash, created_at
+            FROM users
+            WHERE email = ?
+            """,
+            (email.strip().lower(),),
+        ).fetchone()
+
+        return dict(row) if row else None
+
+
+def get_user_by_id(user_id, db_path=None):
+    """Retrieve a user by ID."""
+
+    with database_connection(db_path) as connection:
+
+        row = connection.execute(
+            """
+            SELECT user_id, email, created_at
+            FROM users
+            WHERE user_id = ?
+            """,
+            (user_id,),
+        ).fetchone()
+
+        return dict(row) if row else None
+
+
+# ==================================================
+# 6. USER-SPECIFIC QUERY FUNCTIONS
+# ==================================================
+
+def get_categories(user_id, db_path=None):
+    """Retrieve categories belonging to a specific user."""
+
+    with database_connection(db_path) as connection:
+
+        rows = connection.execute(
+            """
+            SELECT category_id, name, type
             FROM categories
-
+            WHERE user_id = ?
             ORDER BY type, name
-
-        """).fetchall()
+            """,
+            (user_id,),
+        ).fetchall()
 
         return [dict(row) for row in rows]
 
 
-def get_accounts(db_path=None):
-    """
-    Retrieve all financial accounts.
-    """
+def get_accounts(user_id, db_path=None):
+    """Retrieve accounts belonging to a specific user."""
 
     with database_connection(db_path) as connection:
 
-        rows = connection.execute("""
-
+        rows = connection.execute(
+            """
             SELECT
                 account_id,
                 name,
@@ -638,26 +688,24 @@ def get_accounts(db_path=None):
                 currency,
                 opening_balance,
                 is_active
-
             FROM accounts
-
+            WHERE user_id = ?
             ORDER BY name
-
-        """).fetchall()
+            """,
+            (user_id,),
+        ).fetchall()
 
         return [dict(row) for row in rows]
 
 
 def get_database_path():
-    """
-    Return the default database location.
-    """
+    """Return the default database location."""
 
     return DEFAULT_DB
 
 
 # ==================================================
-# 9. DIRECT EXECUTION
+# 7. DIRECT EXECUTION
 # ==================================================
 
 if __name__ == "__main__":
@@ -665,15 +713,6 @@ if __name__ == "__main__":
     init_db()
 
     print("Database initialised successfully!")
-
     print(f"Database location: {DEFAULT_DB}")
-
-    print("\\nAvailable categories:")
-
-    for category in get_categories():
-
-        print(
-            f"{category['category_id']}: "
-            f"{category['name']} "
-            f"({category['type']})"
-        )
+    print("Default categories will be created for each new user.")
+    

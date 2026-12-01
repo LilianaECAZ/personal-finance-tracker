@@ -1,514 +1,173 @@
 
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Personal Finance Tracker</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
-</head>
+{% extends "base.html" %}
 
-<body>
+{% block title %}Dashboard | Personal Finance Tracker{% endblock %}
 
-<header class="main-header">
-    <div class="container">
-        <h1>Personal Finance Tracker</h1>
-        <p>Manage your income, expenses and monthly budgets.</p>
+{% block content %}
+
+<div class="page-heading">
+    <div>
+        <h1>Dashboard</h1>
+        <p class="muted">Your financial overview for {{ current_month }}.</p>
     </div>
-</header>
 
-<main class="container">
+    <a class="button button-primary" href="{{ url_for('transactions') }}">
+        Add transaction
+    </a>
+</div>
 
-    <!-- FLASH MESSAGES -->
+<!-- MONTHLY OVERVIEW -->
+<section class="section">
+    <h2>Monthly overview</h2>
 
-    {% with messages = get_flashed_messages(with_categories=true) %}
-        {% if messages %}
-            <section class="messages">
-                {% for category, message in messages %}
-                    <div class="message {{ category }}">
-                        {{ message }}
-                    </div>
-                {% endfor %}
-            </section>
-        {% endif %}
-    {% endwith %}
+    <div class="summary-grid">
+        {% for currency, totals in monthly_totals.items() %}
 
+        <article class="summary-card">
+            <span class="summary-label">Income · {{ currency }}</span>
+            <strong>{{ "%.2f"|format(totals.income) }} {{ currency }}</strong>
+        </article>
 
-    <!-- FINANCIAL SUMMARY -->
+        <article class="summary-card">
+            <span class="summary-label">Expenses · {{ currency }}</span>
+            <strong>{{ "%.2f"|format(totals.expense) }} {{ currency }}</strong>
+        </article>
 
-    <section class="section">
-        <h2>Financial Overview</h2>
-        <p class="muted">
-            Income and expenses are displayed separately by currency.
-            No automatic currency conversion is performed.
-        </p>
-
-        {% if summary %}
-            <div class="summary-grid">
-
-                {% for currency, values in summary.items() %}
-                    <article class="summary-card">
-                        <h3>{{ currency }}</h3>
-
-                        <p>
-                            <span>Income</span>
-                            <strong class="income">
-                                {{ "%.2f"|format(values.income) }}
-                            </strong>
-                        </p>
-
-                        <p>
-                            <span>Expenses</span>
-                            <strong class="expense">
-                                {{ "%.2f"|format(values.expenses) }}
-                            </strong>
-                        </p>
-
-                        <p>
-                            <span>Net change</span>
-                            <strong>
-                                {{ "%.2f"|format(values.balance_change) }}
-                            </strong>
-                        </p>
-                    </article>
-                {% endfor %}
-
-            </div>
-        {% else %}
-            <p class="empty-state">
-                No transactions recorded yet.
-            </p>
-        {% endif %}
-    </section>
-
-
-    <!-- ACCOUNTS -->
-
-    <section class="section">
-        <h2>Financial Accounts</h2>
-
-        <form action="{{ url_for('create_account') }}" method="POST"
-              class="form-grid">
-
-            <div class="form-group">
-                <label for="account_name">Account name</label>
-                <input
-                    type="text"
-                    id="account_name"
-                    name="name"
-                    maxlength="80"
-                    placeholder="e.g. Main Bank Account"
-                    required
-                >
-            </div>
-
-            <div class="form-group">
-                <label for="account_type">Account type</label>
-                <select id="account_type" name="account_type" required>
-                    <option value="bank">Bank</option>
-                    <option value="cash">Cash</option>
-                    <option value="savings">Savings</option>
-                    <option value="credit_card">Credit card</option>
-                    <option value="other">Other</option>
-                </select>
-            </div>
-
-            <div class="form-group">
-                <label for="account_currency">Currency</label>
-                <input
-                    type="text"
-                    id="account_currency"
-                    name="currency"
-                    maxlength="3"
-                    minlength="3"
-                    placeholder="USD"
-                    pattern="[A-Za-z]{3}"
-                    title="Enter a three-letter currency code, such as USD"
-                    required
-                >
-            </div>
-
-            <div class="form-group">
-                <label for="opening_balance">Opening balance</label>
-                <input
-                    type="number"
-                    id="opening_balance"
-                    name="opening_balance"
-                    step="any"
-                    value="0"
-                    required
-                >
-            </div>
-
-            <div class="form-group full-width">
-                <button type="submit">Create Account</button>
-            </div>
-
-        </form>
-
-        {% if accounts %}
-            <div class="table-wrapper">
-                <table>
-                    <thead>
-                        <tr>
-                            <th>Account</th>
-                            <th>Type</th>
-                            <th>Currency</th>
-                            <th>Opening balance</th>
-                        </tr>
-                    </thead>
-
-                    <tbody>
-                        {% for account in accounts %}
-                            <tr>
-                                <td>{{ account.name }}</td>
-                                <td>{{ account.account_type|replace("_", " ")|title }}</td>
-                                <td>{{ account.currency }}</td>
-                                <td>{{ account.opening_balance }}</td>
-                            </tr>
-                        {% endfor %}
-                    </tbody>
-                </table>
-            </div>
-        {% endif %}
-    </section>
-
-
-    <!-- NEW TRANSACTION -->
-
-    <section class="section">
-        <h2>Register Transaction</h2>
-
-        {% if accounts %}
-            <form action="{{ url_for('create_transaction') }}"
-                  method="POST"
-                  class="form-grid">
-
-                <div class="form-group">
-                    <label for="transaction_type">Transaction type</label>
-                    <select id="transaction_type" name="type" required>
-                        <option value="expense">Expense</option>
-                        <option value="income">Income</option>
-                    </select>
-                </div>
-
-                <div class="form-group">
-                    <label for="transaction_account">Account</label>
-                    <select id="transaction_account"
-                            name="account_id"
-                            required>
-
-                        {% for account in accounts %}
-                            <option value="{{ account.account_id }}">
-                                {{ account.name }} ({{ account.currency }})
-                            </option>
-                        {% endfor %}
-
-                    </select>
-                </div>
-
-                <div class="form-group">
-                    <label for="transaction_category">Category</label>
-                    <select id="transaction_category"
-                            name="category_id"
-                            required>
-
-                        {% for category in categories %}
-                            <option
-                                value="{{ category.category_id }}"
-                                data-type="{{ category.type }}"
-                            >
-                                {{ category.name }} ({{ category.type }})
-                            </option>
-                        {% endfor %}
-
-                    </select>
-                </div>
-
-                <div class="form-group">
-                    <label for="transaction_amount">Amount</label>
-                    <input
-                        type="number"
-                        id="transaction_amount"
-                        name="amount"
-                        step="any"
-                        min="0.00000001"
-                        placeholder="0.00"
-                        required
-                    >
-                </div>
-
-                <div class="form-group">
-                    <label for="transaction_description">Description</label>
-                    <input
-                        type="text"
-                        id="transaction_description"
-                        name="description"
-                        maxlength="120"
-                        placeholder="e.g. Grocery shopping"
-                        required
-                    >
-                </div>
-
-                <div class="form-group">
-                    <label for="transaction_date">Date</label>
-                    <input
-                        type="date"
-                        id="transaction_date"
-                        name="transaction_date"
-                        value="{{ today }}"
-                        required
-                    >
-                </div>
-
-                <div class="form-group full-width">
-                    <label for="transaction_notes">Notes (optional)</label>
-                    <textarea
-                        id="transaction_notes"
-                        name="notes"
-                        maxlength="500"
-                        rows="3"
-                        placeholder="Additional information"
-                    ></textarea>
-                </div>
-
-                <div class="form-group full-width">
-                    <button type="submit">Save Transaction</button>
-                </div>
-
-            </form>
+        <article class="summary-card">
+            <span class="summary-label">Balance · {{ currency }}</span>
+            <strong>{{ "%.2f"|format(totals.balance) }} {{ currency }}</strong>
+        </article>
 
         {% else %}
-            <p class="empty-state">
-                Create a financial account before registering transactions.
-            </p>
-        {% endif %}
-    </section>
+        <p class="empty-state">No transactions recorded for this month yet.</p>
+        {% endfor %}
+    </div>
+</section>
 
+<!-- ACCOUNT TOTALS -->
+<section class="section">
+    <h2>Account totals</h2>
 
-    <!-- MONTHLY BUDGETS -->
+    <div class="summary-grid">
+        {% for currency, total in account_totals.items() %}
 
-    <section class="section">
-        <h2>Monthly Budgets</h2>
-        <p class="muted">Budget period: {{ current_month }}</p>
+        <article class="summary-card">
+            <span class="summary-label">Account balance · {{ currency }}</span>
+            <strong>{{ "%.2f"|format(total) }} {{ currency }}</strong>
+        </article>
 
-        <form action="{{ url_for('create_budget') }}"
-              method="POST"
-              class="form-grid">
+        {% else %}
+        <p class="empty-state">You have not added any accounts yet.</p>
+        {% endfor %}
+    </div>
 
-            <div class="form-group">
-                <label for="budget_category">Expense category</label>
-                <select id="budget_category" name="category_id" required>
-                    {% for category in categories %}
-                        {% if category.type == "expense" %}
-                            <option value="{{ category.category_id }}">
-                                {{ category.name }}
-                            </option>
-                        {% endif %}
-                    {% endfor %}
-                </select>
-            </div>
+    <a href="{{ url_for('accounts') }}" class="text-link">
+        Manage accounts
+    </a>
+</section>
 
-            <div class="form-group">
-                <label for="budget_amount">Budget limit</label>
-                <input
-                    type="number"
-                    id="budget_amount"
-                    name="amount_limit"
-                    step="any"
-                    min="0.00000001"
-                    placeholder="300.00"
-                    required
-                >
-            </div>
+<!-- BUDGET MONITORING -->
+<section class="section">
+    <div class="section-heading">
+        <h2>Budget monitoring</h2>
+        <a href="{{ url_for('budgets') }}" class="text-link">
+            Manage budgets
+        </a>
+    </div>
 
-            <div class="form-group">
-                <label for="budget_currency">Currency</label>
-                <input
-                    type="text"
-                    id="budget_currency"
-                    name="currency"
-                    maxlength="3"
-                    minlength="3"
-                    placeholder="USD"
-                    pattern="[A-Za-z]{3}"
-                    required
-                >
-            </div>
+    {% if budgets %}
+    <div class="table-wrapper">
+        <table>
+            <thead>
+                <tr>
+                    <th>Category</th>
+                    <th>Budget</th>
+                    <th>Spent</th>
+                    <th>Remaining</th>
+                    <th>Status</th>
+                </tr>
+            </thead>
 
-            <div class="form-group">
-                <label for="budget_month">Month</label>
-                <input
-                    type="month"
-                    id="budget_month"
-                    name="month"
-                    value="{{ current_month }}"
-                    required
-                >
-            </div>
-
-            <div class="form-group full-width">
-                <button type="submit">Save Budget</button>
-            </div>
-
-        </form>
-
-        {% if budgets %}
-            <div class="budget-list">
-
+            <tbody>
                 {% for budget in budgets %}
-                    <article class="budget-card">
+                <tr>
+                    <td>{{ budget.category_name }}</td>
 
-                        <h3>
-                            {{ budget.category_name }}
-                            — {{ budget.currency }}
-                        </h3>
+                    <td>
+                        {{ budget.amount_limit }} {{ budget.currency }}
+                    </td>
 
-                        <p>
-                            Spent:
-                            <strong>
-                                {{ "%.2f"|format(budget.spent) }}
-                                {{ budget.currency }}
-                            </strong>
-                        </p>
+                    <td>
+                        {{ budget.spent }} {{ budget.currency }}
+                    </td>
 
-                        <p>
-                            Budget:
-                            {{ "%.2f"|format(budget.limit) }}
-                            {{ budget.currency }}
-                        </p>
+                    <td>
+                        {{ budget.remaining }} {{ budget.currency }}
+                    </td>
 
-                        <p>
-                            Remaining:
-                            <strong class="{% if budget.remaining < 0 %}expense{% endif %}">
-                                {{ "%.2f"|format(budget.remaining) }}
-                                {{ budget.currency }}
-                            </strong>
-                        </p>
-
-                        <div class="progress-track">
-                            <div
-                                class="progress-bar"
-                                style="width: {{ budget.percentage }}%;"
-                            ></div>
-                        </div>
-
-                        <p class="muted">
-                            {{ "%.1f"|format(budget.percentage) }}% used
-                        </p>
-
-                    </article>
+                    <td>
+                        {% if budget.exceeded %}
+                            <span class="status status-danger">Exceeded</span>
+                        {% elif budget.warning %}
+                            <span class="status status-warning">Near limit</span>
+                        {% else %}
+                            <span class="status status-success">On track</span>
+                        {% endif %}
+                    </td>
+                </tr>
                 {% endfor %}
+            </tbody>
+        </table>
+    </div>
 
-            </div>
-        {% else %}
-            <p class="empty-state">
-                No budgets have been created for this month.
-            </p>
-        {% endif %}
-    </section>
+    {% else %}
+    <p class="empty-state">
+        No budgets set for this month. Create a budget to monitor your spending.
+    </p>
+    {% endif %}
+</section>
 
+<!-- RECENT TRANSACTIONS -->
+<section class="section">
+    <div class="section-heading">
+        <h2>Recent transactions</h2>
+        <a href="{{ url_for('transactions') }}" class="text-link">
+            View all
+        </a>
+    </div>
 
-    <!-- RECENT TRANSACTIONS -->
+    {% if transactions %}
+    <div class="table-wrapper">
+        <table>
+            <thead>
+                <tr>
+                    <th>Date</th>
+                    <th>Description</th>
+                    <th>Category</th>
+                    <th>Type</th>
+                    <th>Amount</th>
+                </tr>
+            </thead>
 
-    <section class="section">
-        <h2>Recent Transactions</h2>
+            <tbody>
+                {% for transaction in transactions %}
+                <tr>
+                    <td>{{ transaction.transaction_date }}</td>
+                    <td>{{ transaction.description }}</td>
+                    <td>{{ transaction.category_name }}</td>
+                    <td>{{ transaction.type|title }}</td>
+                    <td>{{ transaction.amount }} {{ transaction.currency }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
 
-        {% if transactions %}
-            <div class="table-wrapper">
-                <table>
-                    <thead>
-                        <tr>
-                            <th>Date</th>
-                            <th>Description</th>
-                            <th>Category</th>
-                            <th>Account</th>
-                            <th>Type</th>
-                            <th>Amount</th>
-                            <th>Currency</th>
-                        </tr>
-                    </thead>
+    {% else %}
+    <p class="empty-state">
+        No transactions yet. Add your first income or expense.
+    </p>
+    {% endif %}
+</section>
 
-                    <tbody>
-                        {% for transaction in transactions %}
-                            <tr>
-                                <td>{{ transaction.transaction_date }}</td>
-                                <td>{{ transaction.description }}</td>
-                                <td>{{ transaction.category_name }}</td>
-                                <td>{{ transaction.account_name }}</td>
-
-                                <td class="{{ transaction.type }}">
-                                    {{ transaction.type|title }}
-                                </td>
-
-                                <td>{{ transaction.amount }}</td>
-                                <td>{{ transaction.currency }}</td>
-                            </tr>
-                        {% endfor %}
-                    </tbody>
-                </table>
-            </div>
-
-        {% else %}
-            <p class="empty-state">
-                Your transactions will appear here.
-            </p>
-        {% endif %}
-    </section>
-
-</main>
-
-<footer>
-    <p>Personal Finance Tracker | Software Engineering Project</p>
-</footer>
-
-<script>
-    // Display only categories matching the selected transaction type.
-
-    const transactionType = document.getElementById(
-        "transaction_type"
-    );
-
-    const transactionCategory = document.getElementById(
-        "transaction_category"
-    );
-
-    function filterCategories() {
-        if (!transactionType || !transactionCategory) {
-            return;
-        }
-
-        const selectedType = transactionType.value;
-
-        const options = Array.from(
-            transactionCategory.options
-        );
-
-        options.forEach(option => {
-            const matches = option.dataset.type === selectedType;
-
-            option.hidden = !matches;
-            option.disabled = !matches;
-        });
-
-        const firstAvailable = options.find(
-            option => option.dataset.type === selectedType
-        );
-
-        if (firstAvailable) {
-            transactionCategory.value = firstAvailable.value;
-        }
-    }
-
-    if (transactionType && transactionCategory) {
-        transactionType.addEventListener(
-            "change",
-            filterCategories
-        );
-
-        filterCategories();
-    }
-</script>
-
-</body>
-</html>
+{% endblock %}

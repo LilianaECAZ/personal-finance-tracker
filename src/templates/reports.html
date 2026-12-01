@@ -1,0 +1,66 @@
+
+{% extends "base.html" %}
+{% block title %}Reports | Personal Finance Tracker{% endblock %}
+
+{% block content %}
+<h1>Financial reports</h1>
+<p class="muted">Review income and expenses by currency and category.</p>
+
+<section class="section">
+    <h2>Income and expenses by currency</h2>
+
+    {% if type_totals %}
+    <div class="table-wrapper">
+        <table>
+            <thead>
+                <tr>
+                    <th>Currency</th>
+                    <th>Type</th>
+                    <th>Total</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for item in type_totals %}
+                <tr>
+                    <td>{{ item.currency }}</td>
+                    <td>{{ item.type|title }}</td>
+                    <td>{{ item.total }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="empty-state">There is not enough transaction data to generate a report.</p>
+    {% endif %}
+</section>
+
+<section class="section">
+    <h2>Spending by category</h2>
+
+    {% if category_totals %}
+    <div class="table-wrapper">
+        <table>
+            <thead>
+                <tr>
+                    <th>Category</th>
+                    <th>Currency</th>
+                    <th>Total expenses</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for item in category_totals %}
+                <tr>
+                    <td>{{ item.category_name }}</td>
+                    <td>{{ item.currency }}</td>
+                    <td>{{ item.total }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="empty-state">No expense records are available for this report.</p>
+    {% endif %}
+</section>
+{% endblock %}

@@ -1,0 +1,50 @@
+
+{% extends "base.html" %}
+
+{% block content %}
+<h2>Edit Financial Account</h2>
+
+<form method="POST">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+    <div class="form-group">
+        <label for="name">Account Name</label>
+        <input
+            type="text"
+            id="name"
+            name="name"
+            value="{{ account['name'] }}"
+            required
+            minlength="2"
+            maxlength="80"
+        >
+    </div>
+
+    <div class="form-group">
+        <label for="account_type">Account Type</label>
+        <select id="account_type" name="account_type" required>
+            {% for value, label in [
+                ('cash', 'Cash'),
+                ('bank', 'Bank'),
+                ('savings', 'Savings'),
+                ('credit_card', 'Credit Card'),
+                ('other', 'Other')
+            ] %}
+                <option value="{{ value }}"
+                    {% if account['account_type'] == value %}selected{% endif %}>
+                    {{ label }}
+                </option>
+            {% endfor %}
+        </select>
+    </div>
+
+    <div class="form-group">
+        <label>Currency</label>
+        <input type="text" value="{{ account['currency'] }}" disabled>
+        <small>Currency cannot be changed after account creation.</small>
+    </div>
+
+    <button type="submit">Save Changes</button>
+    <a href="{{ url_for('accounts') }}">Cancel</a>
+</form>
+{% endblock %}

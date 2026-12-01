@@ -1,0 +1,60 @@
+
+{% extends "base.html" %}
+{% block title %}Categories | Personal Finance Tracker{% endblock %}
+
+{% block content %}
+<h1>Transaction categories</h1>
+<p class="muted">Organise your income and expenses using categories.</p>
+
+<section class="panel">
+    <h2>Create a category</h2>
+    <form method="POST" action="{{ url_for('categories') }}" class="form-grid">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+        <div>
+            <label for="name">Category name</label>
+            <input id="name" name="name" required minlength="2" maxlength="50"
+                   placeholder="e.g. Education">
+        </div>
+
+        <div>
+            <label for="type">Category type</label>
+            <select id="type" name="type" required>
+                <option value="">Select type</option>
+                <option value="income">Income</option>
+                <option value="expense">Expense</option>
+            </select>
+        </div>
+
+        <div class="form-actions">
+            <button type="submit" class="button button-primary">Add category</button>
+        </div>
+    </form>
+</section>
+
+<section class="section">
+    <h2>Your categories</h2>
+    {% if categories %}
+    <div class="table-wrapper">
+        <table>
+            <thead>
+                <tr>
+                    <th>Category</th>
+                    <th>Type</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for category in categories %}
+                <tr>
+                    <td>{{ category.name }}</td>
+                    <td>{{ category.type|title }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="empty-state">No categories available.</p>
+    {% endif %}
+</section>
+{% endblock %}

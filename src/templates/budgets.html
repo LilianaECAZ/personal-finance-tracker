@@ -1,0 +1,103 @@
+
+{% extends "base.html" %}
+{% block title %}Budgets | Personal Finance Tracker{% endblock %}
+
+{% block content %}
+<h1>Monthly budgets</h1>
+<p class="muted">Set spending limits for expense categories and monitor consumption.</p>
+
+<section class="panel">
+    <h2>Create or update a budget</h2>
+    <form method="POST" action="{{ url_for('budgets') }}" class="form-grid">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+        <div>
+            <label for="category_id">Expense category</label>
+            <select id="category_id" name="category_id" required>
+                <option value="">Select category</option>
+                {% for category in categories %}
+                    {% if category.type == 'expense' %}
+                    <option value="{{ category.category_id }}">{{ category.name }}</option>
+                    {% endif %}
+                {% endfor %}
+            </select>
+        </div>
+
+        <div>
+            <label for="amount_limit">Budget limit</label>
+            <input id="amount_limit" name="amount_limit" type="number"
+                   min="0.01" step="0.01" required>
+        </div>
+
+        <div>
+            <label for="currency">Currency</label>
+            <select id="currency" name="currency" required>
+                <option value="">Select currency</option>
+                {% for currency in currencies %}
+                    <option value="{{ currency['currency'] }}">
+                        {{ currency['currency'] }}
+                    </option>
+                {% endfor %}
+            </select>
+        </div>
+
+        <div>
+            <label for="month">Month</label>
+            <input id="month" name="month" type="month" required
+                   value="{{ current_month }}">
+        </div>
+
+        <div class="form-actions">
+            <button type="submit" class="button button-primary">Save budget</button>
+        </div>
+    </form>
+</section>
+
+<section class="section">
+    <h2>Budget status</h2>
+
+    {% if budgets %}
+    <div class="budget-list">
+        {% for budget in budgets %}
+        <article class="budget-card">
+            <div class="section-heading">
+                <div>
+                    <h3>{{ budget.name }}</h3>
+                    <p class="muted">{{ budget.month }} · {{ budget.currency }}</p>
+                </div>
+                {% if budget.exceeded %}
+                    <span class="status status-danger">Exceeded</span>
+                {% elif budget.warning %}
+                    <span class="status status-warning">Near limit</span>
+                {% else %}
+                    <span class="status status-success">On track</span>
+                {% endif %}
+            </div>
+
+            <div class="budget-numbers">
+                <span>Spent: <strong>{{ budget.spent }} {{ budget.currency }}</strong></span>
+                <span>Limit: <strong>{{ budget.amount_limit }} {{ budget.currency }}</strong></span>
+                <span>Remaining: <strong>{{ budget.remaining }} {{ budget.currency }}</strong></span>
+            </div>
+
+            <div class="progress-track"
+                 role="progressbar"
+                 aria-label="Budget consumption"
+                 aria-valuemin="0"
+                 aria-valuemax="100"
+                 aria-valuenow="{{ budget.percentage }}">
+                <div class="progress-fill
+                    {% if budget.exceeded %}progress-danger
+                    {% elif budget.warning %}progress-warning{% endif %}"
+                     style="width: {{ [budget.percentage, 100]|min }}%">
+                </div>
+            </div>
+            <p class="muted">{{ budget.percentage }}% of budget used</p>
+        </article>
+        {% endfor %}
+    </div>
+    {% else %}
+    <p class="empty-state">No budgets found. Create your first monthly budget above.</p>
+    {% endif %}
+</section>
+{% endblock %}
